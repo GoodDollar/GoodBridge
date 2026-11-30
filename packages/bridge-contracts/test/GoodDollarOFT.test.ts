@@ -717,7 +717,7 @@ describe("OFT (unit, no fork)", () => {
 
       await expect(harness.exposed_lzReceive(origin(), guid, message, ethers.constants.AddressZero, "0x"))
         .to.emit(harness, "ReceiveRequestFailed")
-        .withArgs(guid, user.address, amountLD, 1);
+        .withArgs(guid, user.address, amountLD, 1, "txLimit");
 
       // only what the replay needs is parked: the message plus the Origin to replay it under.
       // recipient and amount are not stored - the event above carries them, and they are derivable

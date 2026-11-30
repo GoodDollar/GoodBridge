@@ -154,7 +154,13 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
     event BridgePaused(bool isPaused);
 
     /// @dev Event emitted when a limit-blocked receive is registered for recovery
-    event ReceiveRequestFailed(bytes32 indexed guid, address toAddress, uint256 amount, uint32 srcEid);
+    event ReceiveRequestFailed(
+        bytes32 indexed guid,
+        address toAddress,
+        uint256 amount,
+        uint32 srcEid,
+        string reason
+    );
 
     /// @dev Event emitted when a failed receive request is approved
     event FailedReceiveRequestApproved(bytes32 indexed guid);
@@ -560,7 +566,7 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
                 _origin.sender,
                 _message
             );
-            emit ReceiveRequestFailed(_guid, toAddress, amountLD, _origin.srcEid);
+            emit ReceiveRequestFailed(_guid, toAddress, amountLD, _origin.srcEid, reason);
         } else {
             _resetDailyLimitsIfNeeded(bridgeReceiveDailyLimit, account);
             bridgeReceiveDailyLimit.bridged24Hours += amountLD;
