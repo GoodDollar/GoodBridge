@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity >=0.8.0;
 
-import { IERC20, IERC20Metadata } from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
-import { SafeERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import "@layerzerolabs/oft-evm-upgradeable/contracts/oft/OFTCoreUpgradeable.sol";
-import { IMintableBurnable } from "@layerzerolabs/oft-evm/contracts/interfaces/IMintableBurnable.sol";
-import { INameService } from "@gooddollar/goodprotocol/contracts/utils/DAOUpgradeableContract.sol";
-import { UUPSUpgradeable } from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
-import { ReentrancyGuardUpgradeable } from "@openzeppelin/contracts-upgradeable/security/ReentrancyGuardUpgradeable.sol";
+import {IERC20, IERC20Metadata} from '@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol';
+import {SafeERC20} from '@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol';
+import '@layerzerolabs/oft-evm-upgradeable/contracts/oft/OFTCoreUpgradeable.sol';
+import {IMintableBurnable} from '@layerzerolabs/oft-evm/contracts/interfaces/IMintableBurnable.sol';
+import {INameService} from '@gooddollar/goodprotocol/contracts/utils/DAOUpgradeableContract.sol';
+import {UUPSUpgradeable} from '@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol';
+import {ReentrancyGuardUpgradeable} from '@openzeppelin/contracts-upgradeable/security/ReentrancyGuardUpgradeable.sol';
 
 interface IIdentity {
     function isWhitelisted(address) external view returns (bool);
@@ -56,7 +56,7 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
 
     /// @dev The underlying ERC20 token
     IERC20 internal innerToken;
-    
+
     /// @dev innerToken decimals
     uint8 public immutable innerTokenDecimals;
 
@@ -135,11 +135,17 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
     /// @dev Event emitted when fee recipient is updated
     event FeeRecipientSet(address indexed feeRecipient);
 
-    /// @dev Event emitted when fees are collected
-    event FeeCollected(address indexed recipient, uint256 amount);
+    /// @dev Event emitted after a bridge request is submitted to LayerZero
+    event BridgeRequest(
+        bytes32 indexed guid,
+        address indexed from,
+        address indexed to,
+        uint32 dstEid,
+        uint256 amount
+    );
 
-    /// @dev Event emitted when a send destroys the sender's tokens at the MinterBurner.
-    event SenderTokensBurned(address indexed from, uint256 amount);
+    /// @dev Event emitted after an inbound bridge request is executed
+    event BridgeExecuted(bytes32 indexed guid, address indexed to, uint32 srcEid, uint256 amount);
 
     /// @dev Event emitted when bridge limits are updated
     event BridgeLimitsSet(
@@ -154,13 +160,7 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
     event BridgePaused(bool isPaused);
 
     /// @dev Event emitted when a limit-blocked receive is registered for recovery
-    event ReceiveRequestFailed(
-        bytes32 indexed guid,
-        address toAddress,
-        uint256 amount,
-        uint32 srcEid,
-        string reason
-    );
+    event ReceiveRequestFailed(bytes32 indexed guid, address toAddress, uint256 amount, uint32 srcEid, string reason);
 
     /// @dev Event emitted when a failed receive request is approved
     event FailedReceiveRequestApproved(bytes32 indexed guid);
@@ -176,9 +176,10 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
      * @param _token The underlying ERC20 token (used to get decimals for parent)
      * @param _lzEndpoint The LayerZero endpoint address
      */
-    constructor(address _token, address _lzEndpoint) 
-        OFTCoreUpgradeable(IERC20Metadata(_token).decimals(), _lzEndpoint) 
-    {
+    constructor(
+        address _token,
+        address _lzEndpoint
+    ) OFTCoreUpgradeable(IERC20Metadata(_token).decimals(), _lzEndpoint) {
         innerTokenDecimals = IERC20Metadata(_token).decimals();
         _disableInitializers();
     }
@@ -196,10 +197,10 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
         address _owner,
         address _feeRecipient
     ) public initializer {
-        require(_token != address(0), "token required");
-        require(address(_minterBurner) != address(0), "minterBurner required");
-        require(_owner != address(0), "owner required");
-        require(_feeRecipient != address(0), "feeRecipient required");
+        require(_token != address(0), 'token required');
+        require(address(_minterBurner) != address(0), 'minterBurner required');
+        require(_owner != address(0), 'owner required');
+        require(_feeRecipient != address(0), 'feeRecipient required');
         require(IERC20Metadata(_token).decimals() == innerTokenDecimals, 'token decimals mismatch');
 
         __UUPSUpgradeable_init();
@@ -250,7 +251,7 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
      * @param _feeRecipient The address to receive bridge fees
      */
     function setFeeRecipient(address _feeRecipient) external onlyOwner {
-        require(_feeRecipient != address(0), "feeRecipient required");
+        require(_feeRecipient != address(0), 'feeRecipient required');
         feeRecipient = _feeRecipient;
         emit FeeRecipientSet(_feeRecipient);
     }
@@ -325,7 +326,10 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
         require(!isClosed, 'closed');
         FailedReceiveRequest memory request = failedReceiveRequests[_guid];
         require(request.failed, 'request not failed');
-        require(request.timestamp + OPTIMISTIC_WINDOW < block.timestamp || msg.sender == owner(), 'optimistic period not ended or not owner');
+        require(
+            request.timestamp + OPTIMISTIC_WINDOW < block.timestamp || msg.sender == owner(),
+            'optimistic period not ended or not owner'
+        );
         // G$ mint calls the recipient's ERC777 hook, so state must be final before the replay
         // Delete the parked request to reclaim storage and prevent leaving approved messages readable.
         // `request` is already loaded into memory, so replay can still use `request.message`.
@@ -346,36 +350,12 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
         // _message[:0] is an empty calldata slice: OFTCore._lzReceive ignores _executor and _extraData,
         // and a literal cannot be passed where calldata is expected
         super._lzReceive(_origin, _guid, _message, address(0), _message[:0]);
-    }
-
-    /**
-     * @notice Decodes a parked request into the values the struct does not store
-     * @dev failedReceiveRequests already returns the raw message - bytes members are included in an
-     *      autogenerated struct getter, only mappings and non-byte arrays are omitted - but toAddress and
-     *      amount are derived rather than stored, so this saves callers decoding the OFT payload themselves.
-     * @param _guid The guid of the parked request
-     * @return toAddress The recipient the replay will credit
-     * @return amountLD The amount in local decimals that the replay will credit
-     * @return isComposed Whether the replay will also dispatch a compose payload
-     */
-    function failedRequestDetails(
-        bytes32 _guid
-    ) external view returns (address toAddress, uint256 amountLD, bool isComposed) {
-        FailedReceiveRequest storage request = failedReceiveRequests[_guid];
-        require(request.failed && request.message.length >= 40, 'no parked message');
-        return this.decodeOftMessage(request.message);
-    }
-
-    /**
-     * @notice Decodes an OFT payload with the same codec the receive path uses
-     * @dev Takes calldata because OFTMsgCodec slices calldata, so failedRequestDetails reaches it through a
-     *      static self-call - the same ABI-boundary step replayFailedRequest needs, and the reason this is
-     *      a separate function rather than inlined.
-     */
-    function decodeOftMessage(
-        bytes calldata _message
-    ) external view returns (address toAddress, uint256 amountLD, bool isComposed) {
-        return (_message.sendTo().bytes32ToAddress(), _toLD(_message.amountSD()), _message.isComposed());
+        emit BridgeExecuted(
+            _guid,
+            _message.sendTo().bytes32ToAddress(),
+            _origin.srcEid,
+            _toLD(_message.amountSD())
+        );
     }
 
     /**
@@ -397,7 +377,7 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
         if (bridgeLimits.onlyWhitelisted) {
             // fail closed: whitelist mode without a resolvable Identity blocks transfers
             if (address(nameService) == address(0)) return (false, 'identity not set');
-            IIdentity id = IIdentity(nameService.getAddress("IDENTITY"));
+            IIdentity id = IIdentity(nameService.getAddress('IDENTITY'));
             if (address(id) == address(0)) return (false, 'identity not set');
             if (!id.isWhitelisted(_from)) return (false, 'not whitelisted');
         }
@@ -506,13 +486,13 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
         uint256 fee = amountSentLD - amountReceivedLD;
         if (fee > 0) {
             oftFeeDetails = new OFTFeeDetail[](1);
-            oftFeeDetails[0] = OFTFeeDetail({ feeAmountLD: int256(fee), description: 'Bridge fee' });
+            oftFeeDetails[0] = OFTFeeDetail({feeAmountLD: int256(fee), description: 'Bridge fee'});
         } else {
             oftFeeDetails = new OFTFeeDetail[](0);
         }
         oftReceipt = OFTReceipt(amountSentLD, amountReceivedLD);
     }
-    
+
     /**
      * @notice Overrides the default _send function to enforce limits on sending side
      */
@@ -520,7 +500,13 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
         SendParam calldata _sendParam,
         MessagingFee calldata _fee,
         address _refundAddress
-    ) internal virtual override nonReentrant returns (MessagingReceipt memory msgReceipt, OFTReceipt memory oftReceipt) {
+    )
+        internal
+        virtual
+        override
+        nonReentrant
+        returns (MessagingReceipt memory msgReceipt, OFTReceipt memory oftReceipt)
+    {
         /// @dev revert if sending to zero address
         require(_sendParam.to.bytes32ToAddress() != address(0), 'GoodDollarOFTAdapter: sending to zero address');
 
@@ -537,6 +523,13 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
             revert BRIDGE_LIMITS(reason);
         }
         (msgReceipt, oftReceipt) = super._send(_sendParam, _fee, _refundAddress);
+        emit BridgeRequest(
+            msgReceipt.guid,
+            msg.sender,
+            _sendParam.to.bytes32ToAddress(),
+            _sendParam.dstEid,
+            oftReceipt.amountReceivedLD
+        );
     }
 
     /**
@@ -578,6 +571,7 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
             bridgeReceiveDailyLimit.bridged24Hours += amountLD;
             account.bridged24Hours += amountLD;
             super._lzReceive(_origin, _guid, _message, _executor, _extraData);
+            emit BridgeExecuted(_guid, toAddress, _origin.srcEid, amountLD);
         }
     }
     /**
@@ -594,7 +588,7 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
     ) internal virtual override returns (uint256 amountReceivedLD) {
         if (_amountLD > 0) {
             bool success = minterBurner.mint(_to, _amountLD);
-            require(success, "GoodDollarOFTAdapter: Mint failed");
+            require(success, 'GoodDollarOFTAdapter: Mint failed');
         }
         return _amountLD;
     }
@@ -617,13 +611,12 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
             revert SlippageExceeded(amountReceivedLD, _minAmountLD);
         }
     }
-    
+
     /**
      * @notice Moves the net bridged tokens straight to the MinterBurner and burns them, and transfers
      *         the source-chain bridge fee to `feeRecipient`
      * @dev One transfer per destination rather than pulling into the adapter and pushing on: the adapter never
-     *      custodies user funds and needs no allowance to the MinterBurner. The burn itself debits the
-     *      MinterBurner, so SenderTokensBurned is emitted here to record whose tokens funded it.
+     *      custodies user funds and needs no allowance to the MinterBurner.
      * @param _from The address to debit the tokens from
      * @param _amountLD The amount of tokens to send in local decimals
      * @param _minAmountLD The minimum net amount to receive on the destination chain in local decimals
@@ -648,18 +641,13 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
                 'received amount mismatch'
             );
             require(minterBurner.burn(_from, amountReceivedLD), 'GoodDollarOFTAdapter: Burn failed');
-            emit SenderTokensBurned(_from, amountReceivedLD);
         }
 
         if (fee > 0) {
             if (feeRecipient != address(0)) {
                 uint256 feeBalanceBefore = innerToken.balanceOf(feeRecipient);
                 innerToken.safeTransferFrom(_from, feeRecipient, fee);
-                require(
-                    innerToken.balanceOf(feeRecipient) - feeBalanceBefore == fee,
-                    'fee received amount mismatch'
-                );
-                emit FeeCollected(feeRecipient, fee);
+                require(innerToken.balanceOf(feeRecipient) - feeBalanceBefore == fee, 'fee received amount mismatch');
             } else {
                 // Sink the fee (burn it) so the sender is still debited `amountSentLD`
                 uint256 feeBalanceBefore = innerToken.balanceOf(address(minterBurner));
@@ -669,7 +657,6 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
                     'fee received amount mismatch'
                 );
                 require(minterBurner.burn(_from, fee), 'GoodDollarOFTAdapter: Burn failed');
-                emit SenderTokensBurned(_from, fee);
             }
         }
     }
