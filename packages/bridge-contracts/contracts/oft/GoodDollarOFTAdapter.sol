@@ -523,9 +523,15 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
     ) internal virtual override nonReentrant returns (MessagingReceipt memory msgReceipt, OFTReceipt memory oftReceipt) {
         /// @dev revert if sending to zero address
         require(_sendParam.to.bytes32ToAddress() != address(0), 'GoodDollarOFTAdapter: sending to zero address');
-        // limits apply to the dust-free net amount that is actually burned and bridged
-        uint256 amountSentLD = _removeDust(_sendParam.amountLD);
-        uint256 amountReceivedLD = _removeDust(amountSentLD - _takeFee(amountSentLD));
+
+        // limits apply to the dust-free net amount that is actually burned and bridged.
+        // Reuse the canonical net-amount computation in _debitView to avoid divergence.
+        (uint256 amountSentLD, uint256 amountReceivedLD) = _debitView(
+            _sendParam.amountLD,
+            _sendParam.minAmountLD,
+            _sendParam.dstEid
+        );
+
         (bool isValid, string memory reason) = _enforceLimits(msg.sender, amountReceivedLD);
         if (!isValid) {
             revert BRIDGE_LIMITS(reason);
