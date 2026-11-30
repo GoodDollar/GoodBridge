@@ -645,14 +645,26 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
             emit SenderTokensBurned(_from, amountReceivedLD);
         }
 
-        if (fee > 0 && feeRecipient != address(0)) {
-            uint256 feeBalanceBefore = innerToken.balanceOf(feeRecipient);
-            innerToken.safeTransferFrom(_from, feeRecipient, fee);
-            require(
-                innerToken.balanceOf(feeRecipient) - feeBalanceBefore == fee,
-                'fee received amount mismatch'
-            );
-            emit FeeCollected(feeRecipient, fee);
+        if (fee > 0) {
+            if (feeRecipient != address(0)) {
+                uint256 feeBalanceBefore = innerToken.balanceOf(feeRecipient);
+                innerToken.safeTransferFrom(_from, feeRecipient, fee);
+                require(
+                    innerToken.balanceOf(feeRecipient) - feeBalanceBefore == fee,
+                    'fee received amount mismatch'
+                );
+                emit FeeCollected(feeRecipient, fee);
+            } else {
+                // Sink the fee (burn it) so the sender is still debited `amountSentLD`
+                uint256 feeBalanceBefore = innerToken.balanceOf(address(minterBurner));
+                innerToken.safeTransferFrom(_from, address(minterBurner), fee);
+                require(
+                    innerToken.balanceOf(address(minterBurner)) - feeBalanceBefore == fee,
+                    'fee received amount mismatch'
+                );
+                require(minterBurner.burn(_from, fee), 'GoodDollarOFTAdapter: Burn failed');
+                emit SenderTokensBurned(_from, fee);
+            }
         }
     }
 
