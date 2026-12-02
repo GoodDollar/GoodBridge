@@ -41,4 +41,9 @@ contract GoodDollarOFTAdapterHarness is GoodDollarOFTAdapter {
     ) external returns (uint256 amountSentLD, uint256 amountReceivedLD) {
         return _debit(_from, _amountLD, _minAmountLD, _dstEid);
     }
+
+    /// @dev Sets feeRecipient for testing configurations rejected by the production setter
+    function exposed_setFeeRecipient(address _feeRecipient) external {
+        feeRecipient = _feeRecipient;
+    }
 }

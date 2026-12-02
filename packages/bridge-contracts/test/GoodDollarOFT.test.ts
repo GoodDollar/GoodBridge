@@ -1160,6 +1160,32 @@ describe("OFT (unit, no fork)", () => {
       expect(await token.totalSupply()).to.equal(supplyBefore.sub(expectedBridged));
     });
 
+    it("burns the fee when feeRecipient is zero", async () => {
+      const { harness, user, token } = await loadFixture(feeHarnessFixture);
+      await harness.exposed_setFeeRecipient(ethers.constants.AddressZero);
+      await harness.setBridgeFees({ minFee: 0, maxFee: 0, fee: 100 });
+
+      const amount = ethers.utils.parseEther("1000");
+      const expectedReceived = amount.mul(99).div(100);
+      await token.mint(user.address, amount);
+      await token.connect(user).approve(harness.address, amount);
+
+      const supplyBefore = await token.totalSupply();
+      const [sentLD, receivedLD] = await harness.callStatic.exposed_debit(
+        user.address,
+        amount,
+        expectedReceived,
+        1
+      );
+      expect(sentLD).to.equal(amount);
+      expect(receivedLD).to.equal(expectedReceived);
+
+      await harness.exposed_debit(user.address, amount, expectedReceived, 1);
+
+      expect(await token.balanceOf(user.address)).to.equal(0);
+      expect(await token.totalSupply()).to.equal(supplyBefore.sub(amount));
+    });
+
     it("enforces minAmountLD slippage protection against source-chain fees and quotes fees in quoteOFT", async () => {
       const { harness, user } = await loadFixture(feeHarnessFixture);
       await harness.setBridgeLimits({
