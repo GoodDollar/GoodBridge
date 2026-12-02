@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity >=0.8.0;
 
-import { IERC20, IERC20Metadata } from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
-import { SafeERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import "@layerzerolabs/oft-evm-upgradeable/contracts/oft/OFTCoreUpgradeable.sol";
-import { IMintableBurnable } from "@layerzerolabs/oft-evm/contracts/interfaces/IMintableBurnable.sol";
-import { INameService } from "@gooddollar/goodprotocol/contracts/utils/DAOUpgradeableContract.sol";
-import { UUPSUpgradeable } from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
-import { ReentrancyGuardUpgradeable } from "@openzeppelin/contracts-upgradeable/security/ReentrancyGuardUpgradeable.sol";
+import {IERC20, IERC20Metadata} from '@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol';
+import {SafeERC20} from '@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol';
+import '@layerzerolabs/oft-evm-upgradeable/contracts/oft/OFTCoreUpgradeable.sol';
+import {IMintableBurnable} from '@layerzerolabs/oft-evm/contracts/interfaces/IMintableBurnable.sol';
+import {INameService} from '@gooddollar/goodprotocol/contracts/utils/DAOUpgradeableContract.sol';
+import {UUPSUpgradeable} from '@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol';
+import {ReentrancyGuardUpgradeable} from '@openzeppelin/contracts-upgradeable/security/ReentrancyGuardUpgradeable.sol';
 
 interface IIdentity {
     function isWhitelisted(address) external view returns (bool);
@@ -56,7 +56,7 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
 
     /// @dev The underlying ERC20 token
     IERC20 internal innerToken;
-    
+
     /// @dev innerToken decimals
     uint8 public immutable innerTokenDecimals;
 
@@ -92,11 +92,11 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
      * @dev UPGRADE NOTE: this layout is NOT compatible with the previous one. Only the mapping's value layout
      *      changed - every other state variable keeps its slot - so an upgrade is safe for limits, fees and
      *      counters, but pre-existing failedReceiveRequests entries are misread: `failed` still decodes
-     *      correctly, while timestamp/srcEid/nonce/sender come from the old toAddress/timestamp bytes and
-     *      `message` from the old srcEid slot. Such a record cannot be approved (the garbage timestamp fails
-     *      the optimistic check, and the replay reverts crediting a zero recipient), so it is inert rather
-     *      than dangerous. Only testnets have ever been deployed; a mainnet deployment carrying parked
-     *      requests would need them drained before this upgrade.
+     *      correctly, while timestamp/srcEid/nonce come from the old toAddress bytes, `sender` from old `amount`,
+     *      and `message` from the old `srcEid` slot (for odd EIDs, decoding as a large zero-filled bytes array).
+     *      Such a record cannot be approved (it either overflows the optimistic check or reverts crediting a
+     *      zero recipient), so it is inert rather than dangerous. Only testnets have ever been deployed; a
+     *      mainnet deployment carrying parked requests would need them drained before this upgrade.
      */
     struct FailedReceiveRequest {
         bool failed;
@@ -109,7 +109,7 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
     /// @dev A mapping for failed requests, keyed by the LayerZero message guid
     mapping(bytes32 => FailedReceiveRequest) public failedReceiveRequests;
 
-    uint64 public constant OPTIMISTIC_WINDOW = 3 days;
+    uint64 public constant OPTIMISTIC_WINDOW = 7 days;
 
     /// @dev A boolean for whether the bridge is closed
     bool public isClosed;
@@ -135,11 +135,17 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
     /// @dev Event emitted when fee recipient is updated
     event FeeRecipientSet(address indexed feeRecipient);
 
-    /// @dev Event emitted when fees are collected
-    event FeeCollected(address indexed recipient, uint256 amount);
+    /// @dev Event emitted after a bridge request is submitted to LayerZero
+    event BridgeRequest(
+        bytes32 indexed guid,
+        address indexed from,
+        address indexed to,
+        uint32 dstEid,
+        uint256 amount
+    );
 
-    /// @dev Event emitted when a send destroys the sender's tokens at the MinterBurner.
-    event SenderTokensBurned(address indexed from, uint256 amount);
+    /// @dev Event emitted after an inbound bridge request is executed
+    event BridgeExecuted(bytes32 indexed guid, address indexed to, uint32 srcEid, uint256 amount);
 
     /// @dev Event emitted when bridge limits are updated
     event BridgeLimitsSet(
@@ -154,7 +160,7 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
     event BridgePaused(bool isPaused);
 
     /// @dev Event emitted when a limit-blocked receive is registered for recovery
-    event ReceiveRequestFailed(bytes32 indexed guid, address toAddress, uint256 amount, uint32 srcEid);
+    event ReceiveRequestFailed(bytes32 indexed guid, address toAddress, uint256 amount, uint32 srcEid, string reason);
 
     /// @dev Event emitted when a failed receive request is approved
     event FailedReceiveRequestApproved(bytes32 indexed guid);
@@ -170,9 +176,10 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
      * @param _token The underlying ERC20 token (used to get decimals for parent)
      * @param _lzEndpoint The LayerZero endpoint address
      */
-    constructor(address _token, address _lzEndpoint) 
-        OFTCoreUpgradeable(IERC20Metadata(_token).decimals(), _lzEndpoint) 
-    {
+    constructor(
+        address _token,
+        address _lzEndpoint
+    ) OFTCoreUpgradeable(IERC20Metadata(_token).decimals(), _lzEndpoint) {
         innerTokenDecimals = IERC20Metadata(_token).decimals();
         _disableInitializers();
     }
@@ -190,10 +197,10 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
         address _owner,
         address _feeRecipient
     ) public initializer {
-        require(_token != address(0), "token required");
-        require(address(_minterBurner) != address(0), "minterBurner required");
-        require(_owner != address(0), "owner required");
-        require(_feeRecipient != address(0), "feeRecipient required");
+        require(_token != address(0), 'token required');
+        require(address(_minterBurner) != address(0), 'minterBurner required');
+        require(_owner != address(0), 'owner required');
+        require(_feeRecipient != address(0), 'feeRecipient required');
         require(IERC20Metadata(_token).decimals() == innerTokenDecimals, 'token decimals mismatch');
 
         __UUPSUpgradeable_init();
@@ -227,6 +234,9 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
 
     /**
      * @notice Sets the bridge fees configuration
+     * @dev Fees are deducted on the source chain in `_debitView`/`_debit` (so `minAmountLD`, `quoteOFT`,
+     *      and `OFTSent` reflect the net bridged amount). `fee` is capped at `MAX_FEE_BPS`, while `minFee`
+     *      is owner-governed and clamped to the transfer amount in `_takeFee` if `minFee > amount`.
      * @param _fees The bridge fees struct containing minFee, maxFee (0 = no cap), and fee (in basis points)
      */
     function setBridgeFees(BridgeFees memory _fees) external onlyOwner {
@@ -241,7 +251,7 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
      * @param _feeRecipient The address to receive bridge fees
      */
     function setFeeRecipient(address _feeRecipient) external onlyOwner {
-        require(_feeRecipient != address(0), "feeRecipient required");
+        require(_feeRecipient != address(0), 'feeRecipient required');
         feeRecipient = _feeRecipient;
         emit FeeRecipientSet(_feeRecipient);
     }
@@ -271,6 +281,7 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
      */
     function setBridgeLimits(BridgeLimits memory _limits) external onlyOwner {
         require(_limits.minAmount <= _limits.txLimit, 'minAmount > txLimit');
+        require(_limits.minAmount <= _limits.accountDailyLimit, 'minAmount > accountDailyLimit');
         require(_limits.txLimit <= _limits.dailyLimit, 'txLimit > dailyLimit');
         require(_limits.accountDailyLimit <= _limits.dailyLimit, 'accountDailyLimit > dailyLimit');
         bridgeLimits = _limits;
@@ -306,13 +317,19 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
      * @dev Replays the parked message through the inherited OFT receive logic rather than only crediting it,
      *      so a compose payload is still dispatched. That is what lets composed and plain messages share one
      *      failure path: parking is no longer lossy.
-     * @dev Approved amounts intentionally skip the daily limit counters
+     * @dev Approved amounts intentionally skip the daily limit counters.
+     * @dev Intentionally does not re-check `bridgeLimits.onlyWhitelisted`: whitelist eligibility was already
+     *      enforced when `_lzReceive` parked the request, and only `isClosed` gates approval. If a parked
+     *      recipient should no longer receive funds, the owner can call `rejectFailedRequest`.
      */
     function approveFailedRequest(bytes32 _guid) external nonReentrant {
         require(!isClosed, 'closed');
         FailedReceiveRequest memory request = failedReceiveRequests[_guid];
-        require(request.timestamp + OPTIMISTIC_WINDOW < block.timestamp || msg.sender == owner(), 'optimistic period not ended or not owner');
         require(request.failed, 'request not failed');
+        require(
+            request.timestamp + OPTIMISTIC_WINDOW < block.timestamp || msg.sender == owner(),
+            'optimistic period not ended or not owner'
+        );
         // G$ mint calls the recipient's ERC777 hook, so state must be final before the replay
         // Delete the parked request to reclaim storage and prevent leaving approved messages readable.
         // `request` is already loaded into memory, so replay can still use `request.message`.
@@ -333,36 +350,12 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
         // _message[:0] is an empty calldata slice: OFTCore._lzReceive ignores _executor and _extraData,
         // and a literal cannot be passed where calldata is expected
         super._lzReceive(_origin, _guid, _message, address(0), _message[:0]);
-    }
-
-    /**
-     * @notice Decodes a parked request into the values the struct does not store
-     * @dev failedReceiveRequests already returns the raw message - bytes members are included in an
-     *      autogenerated struct getter, only mappings and non-byte arrays are omitted - but toAddress and
-     *      amount are derived rather than stored, so this saves callers decoding the OFT payload themselves.
-     * @param _guid The guid of the parked request
-     * @return toAddress The recipient the replay will credit
-     * @return amountLD The amount in local decimals, before the receive fee
-     * @return isComposed Whether the replay will also dispatch a compose payload
-     */
-    function failedRequestDetails(
-        bytes32 _guid
-    ) external view returns (address toAddress, uint256 amountLD, bool isComposed) {
-        bytes memory message = failedReceiveRequests[_guid].message;
-        require(message.length >= 40, 'no parked message');
-        return this.decodeOftMessage(message);
-    }
-
-    /**
-     * @notice Decodes an OFT payload with the same codec the receive path uses
-     * @dev Takes calldata because OFTMsgCodec slices calldata, so failedRequestDetails reaches it through a
-     *      static self-call - the same ABI-boundary step replayFailedRequest needs, and the reason this is
-     *      a separate function rather than inlined.
-     */
-    function decodeOftMessage(
-        bytes calldata _message
-    ) external view returns (address toAddress, uint256 amountLD, bool isComposed) {
-        return (_message.sendTo().bytes32ToAddress(), _toLD(_message.amountSD()), _message.isComposed());
+        emit BridgeExecuted(
+            _guid,
+            _message.sendTo().bytes32ToAddress(),
+            _origin.srcEid,
+            _toLD(_message.amountSD())
+        );
     }
 
     /**
@@ -370,7 +363,7 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
      */
     function rejectFailedRequest(bytes32 _guid) external onlyOwner {
         require(failedReceiveRequests[_guid].failed, 'request not failed');
-        failedReceiveRequests[_guid].failed = false;
+        delete failedReceiveRequests[_guid];
         emit FailedReceiveRequestRejected(_guid);
     }
 
@@ -384,7 +377,7 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
         if (bridgeLimits.onlyWhitelisted) {
             // fail closed: whitelist mode without a resolvable Identity blocks transfers
             if (address(nameService) == address(0)) return (false, 'identity not set');
-            IIdentity id = IIdentity(nameService.getAddress("IDENTITY"));
+            IIdentity id = IIdentity(nameService.getAddress('IDENTITY'));
             if (address(id) == address(0)) return (false, 'identity not set');
             if (!id.isWhitelisted(_from)) return (false, 'not whitelisted');
         }
@@ -467,7 +460,8 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
         returns (OFTLimit memory oftLimit, OFTFeeDetail[] memory oftFeeDetails, OFTReceipt memory oftReceipt)
     {
         uint256 maxAmount;
-        if (!isClosed) {
+        (bool allowed, ) = _checkBridgeClosedAndWhitelisted(msg.sender);
+        if (allowed) {
             BridgeLimits memory limits = bridgeLimits;
             uint256 dailyUsed = bridgeDailyLimit.lastTransferReset < block.timestamp - 1 days
                 ? 0
@@ -480,20 +474,25 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
             uint256 accountLeft = limits.accountDailyLimit > accountUsed ? limits.accountDailyLimit - accountUsed : 0;
             if (dailyLeft < maxAmount) maxAmount = dailyLeft;
             if (accountLeft < maxAmount) maxAmount = accountLeft;
+            maxAmount = _removeDust(maxAmount);
         }
         oftLimit = OFTLimit(bridgeLimits.minAmount, maxAmount);
-
-        // TODO: destination-chain bridge fee quoting is an open decision; fees are left out of the quote for now
-        oftFeeDetails = new OFTFeeDetail[](0);
 
         (uint256 amountSentLD, uint256 amountReceivedLD) = _debitView(
             _sendParam.amountLD,
             _sendParam.minAmountLD,
             _sendParam.dstEid
         );
+        uint256 fee = amountSentLD - amountReceivedLD;
+        if (fee > 0) {
+            oftFeeDetails = new OFTFeeDetail[](1);
+            oftFeeDetails[0] = OFTFeeDetail({feeAmountLD: int256(fee), description: 'Bridge fee'});
+        } else {
+            oftFeeDetails = new OFTFeeDetail[](0);
+        }
         oftReceipt = OFTReceipt(amountSentLD, amountReceivedLD);
     }
-    
+
     /**
      * @notice Overrides the default _send function to enforce limits on sending side
      */
@@ -501,15 +500,36 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
         SendParam calldata _sendParam,
         MessagingFee calldata _fee,
         address _refundAddress
-    ) internal virtual override returns (MessagingReceipt memory msgReceipt, OFTReceipt memory oftReceipt) {
+    )
+        internal
+        virtual
+        override
+        nonReentrant
+        returns (MessagingReceipt memory msgReceipt, OFTReceipt memory oftReceipt)
+    {
         /// @dev revert if sending to zero address
         require(_sendParam.to.bytes32ToAddress() != address(0), 'GoodDollarOFTAdapter: sending to zero address');
-        // limits apply to the dust-free amount that is actually burned and bridged
-        (bool isValid, string memory reason) = _enforceLimits(msg.sender, _removeDust(_sendParam.amountLD));
+
+        // limits apply to the dust-free net amount that is actually burned and bridged.
+        // Reuse the canonical net-amount computation in _debitView to avoid divergence.
+        (uint256 amountSentLD, uint256 amountReceivedLD) = _debitView(
+            _sendParam.amountLD,
+            _sendParam.minAmountLD,
+            _sendParam.dstEid
+        );
+
+        (bool isValid, string memory reason) = _enforceLimits(msg.sender, amountReceivedLD);
         if (!isValid) {
             revert BRIDGE_LIMITS(reason);
         }
         (msgReceipt, oftReceipt) = super._send(_sendParam, _fee, _refundAddress);
+        emit BridgeRequest(
+            msgReceipt.guid,
+            msg.sender,
+            _sendParam.to.bytes32ToAddress(),
+            _sendParam.dstEid,
+            oftReceipt.amountReceivedLD
+        );
     }
 
     /**
@@ -524,7 +544,7 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
         bytes calldata _message,
         address _executor,
         bytes calldata _extraData
-    ) internal virtual override {
+    ) internal virtual override nonReentrant {
         address toAddress = _message.sendTo().bytes32ToAddress();
         uint256 amountLD = _toLD(_message.amountSD());
 
@@ -534,7 +554,6 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
         }
 
         AccountLimit storage account = accountsReceiveDailyLimit[toAddress];
-        _resetDailyLimitsIfNeeded(bridgeReceiveDailyLimit, account);
 
         (ok, reason) = _checkBridgeLimits(amountLD, bridgeReceiveDailyLimit, account);
         if (!ok) {
@@ -546,11 +565,13 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
                 _origin.sender,
                 _message
             );
-            emit ReceiveRequestFailed(_guid, toAddress, amountLD, _origin.srcEid);
+            emit ReceiveRequestFailed(_guid, toAddress, amountLD, _origin.srcEid, reason);
         } else {
+            _resetDailyLimitsIfNeeded(bridgeReceiveDailyLimit, account);
             bridgeReceiveDailyLimit.bridged24Hours += amountLD;
             account.bridged24Hours += amountLD;
             super._lzReceive(_origin, _guid, _message, _executor, _extraData);
+            emit BridgeExecuted(_guid, toAddress, _origin.srcEid, amountLD);
         }
     }
     /**
@@ -558,38 +579,50 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
      * @param _to The address to credit the tokens to
      * @param _amountLD The amount of tokens to credit in local decimals
      * @return amountReceivedLD The amount of tokens actually received in local decimals
-     * @dev Fees are deducted on the destination chain
+     * @dev Bridge fees are deducted on the source chain in `_debit`, so the full `_amountLD` is minted here.
      */
     function _credit(
         address _to,
         uint256 _amountLD,
         uint32 /* _srcEid */
     ) internal virtual override returns (uint256 amountReceivedLD) {
-        uint256 fee = _takeFee(_amountLD);
-        uint256 recipientAmount = _amountLD - fee;
-        bool success = minterBurner.mint(_to, recipientAmount);
-        require(success, "GoodDollarOFTAdapter: Mint failed");
-
-        if (fee > 0 && feeRecipient != address(0)) {
-            bool feeSuccess = minterBurner.mint(feeRecipient, fee);
-            require(feeSuccess, "GoodDollarOFTAdapter: Fee mint failed");
-            emit FeeCollected(feeRecipient, fee);
+        if (_amountLD > 0) {
+            bool success = minterBurner.mint(_to, _amountLD);
+            require(success, 'GoodDollarOFTAdapter: Mint failed');
         }
-        
-        return recipientAmount;
+        return _amountLD;
     }
-    
+
     /**
-     * @notice Moves the sender's tokens straight to the MinterBurner (adapter is the spender) and burns them
-     * @dev One transfer rather than pulling into the adapter and pushing on: the adapter never custodies
-     *      user funds and needs no allowance to the MinterBurner. The burn itself debits the MinterBurner,
-     *      so SenderTokensBurned is emitted here to record whose tokens funded it.
+     * @notice Calculates the dust-free debited amount and net bridged amount after source-chain bridge fees
+     * @dev Any sub-shared-decimal dust from the fee calculation stays in `amountSentLD - amountReceivedLD`
+     *      (collected by `feeRecipient`), ensuring `amountReceivedLD` is dust-free and conserved 1:1 across chains.
+     */
+    function _debitView(
+        uint256 _amountLD,
+        uint256 _minAmountLD,
+        uint32 /* _dstEid */
+    ) internal view virtual override returns (uint256 amountSentLD, uint256 amountReceivedLD) {
+        amountSentLD = _removeDust(_amountLD);
+        uint256 fee = _takeFee(amountSentLD);
+        amountReceivedLD = _removeDust(amountSentLD - fee);
+
+        if (amountReceivedLD < _minAmountLD) {
+            revert SlippageExceeded(amountReceivedLD, _minAmountLD);
+        }
+    }
+
+    /**
+     * @notice Moves the net bridged tokens straight to the MinterBurner and burns them, and transfers
+     *         the source-chain bridge fee to `feeRecipient`
+     * @dev One transfer per destination rather than pulling into the adapter and pushing on: the adapter never
+     *      custodies user funds and needs no allowance to the MinterBurner.
      * @param _from The address to debit the tokens from
      * @param _amountLD The amount of tokens to send in local decimals
-     * @param _minAmountLD The minimum amount to send in local decimals
+     * @param _minAmountLD The minimum net amount to receive on the destination chain in local decimals
      * @param _dstEid The destination chain ID
-     * @return amountSentLD The amount sent in local decimals
-     * @return amountReceivedLD The amount received in local decimals on the remote
+     * @return amountSentLD The total amount debited from the sender in local decimals
+     * @return amountReceivedLD The net amount burned and bridged to the destination chain in local decimals
      */
     function _debit(
         address _from,
@@ -598,14 +631,50 @@ contract GoodDollarOFTAdapter is UUPSUpgradeable, ReentrancyGuardUpgradeable, OF
         uint32 _dstEid
     ) internal virtual override returns (uint256 amountSentLD, uint256 amountReceivedLD) {
         (amountSentLD, amountReceivedLD) = _debitView(_amountLD, _minAmountLD, _dstEid);
-        uint256 balanceBefore = innerToken.balanceOf(address(minterBurner));
-        innerToken.safeTransferFrom(_from, address(minterBurner), amountSentLD);
-        require(
-            innerToken.balanceOf(address(minterBurner)) - balanceBefore == amountSentLD,
-            'received amount mismatch'
-        );
-        require(minterBurner.burn(_from, amountSentLD), 'GoodDollarOFTAdapter: Burn failed');
-        emit SenderTokensBurned(_from, amountSentLD);
+        uint256 fee = amountSentLD - amountReceivedLD;
+
+        if (amountReceivedLD > 0) {
+            uint256 balanceBefore = innerToken.balanceOf(address(minterBurner));
+            innerToken.safeTransferFrom(_from, address(minterBurner), amountReceivedLD);
+            require(
+                innerToken.balanceOf(address(minterBurner)) - balanceBefore == amountReceivedLD,
+                'received amount mismatch'
+            );
+            require(minterBurner.burn(_from, amountReceivedLD), 'GoodDollarOFTAdapter: Burn failed');
+        }
+
+        if (fee > 0) {
+            if (feeRecipient != address(0)) {
+                uint256 feeBalanceBefore = innerToken.balanceOf(feeRecipient);
+                innerToken.safeTransferFrom(_from, feeRecipient, fee);
+                require(innerToken.balanceOf(feeRecipient) - feeBalanceBefore == fee, 'fee received amount mismatch');
+            } else {
+                // Sink the fee (burn it) so the sender is still debited `amountSentLD`
+                uint256 feeBalanceBefore = innerToken.balanceOf(address(minterBurner));
+                innerToken.safeTransferFrom(_from, address(minterBurner), fee);
+                require(
+                    innerToken.balanceOf(address(minterBurner)) - feeBalanceBefore == fee,
+                    'fee received amount mismatch'
+                );
+                require(minterBurner.burn(_from, fee), 'GoodDollarOFTAdapter: Burn failed');
+            }
+        }
+    }
+
+    /**
+     * @notice Transfers contract ownership and updates the LayerZero Endpoint delegate to match
+     * @dev Keeps owner and endpoint delegate in sync so the previous owner cannot retain endpoint config control.
+     */
+    function transferOwnership(address newOwner) public virtual override onlyOwner {
+        super.transferOwnership(newOwner);
+        endpoint.setDelegate(newOwner);
+    }
+
+    /**
+     * @notice Disabled to prevent permanently locking upgrades, pause controls, and failed-request rejection.
+     */
+    function renounceOwnership() public virtual override onlyOwner {
+        revert('renounceOwnership disabled');
     }
 
     function _authorizeUpgrade(address) internal virtual override onlyOwner {}
